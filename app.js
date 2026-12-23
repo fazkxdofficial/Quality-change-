@@ -10,7 +10,7 @@ const QUALITY = { '720p': 720, '1080p': 1080, '2K': 1440, '4K': 2160 };
 const FPS = [30, 60, 120];
 
 const $ = s => document.querySelector(s);
-let file, media, url, quality = '1080p', fps = 60, showAll = false, busy = false;
+let file, media, url, quality = '1080p', fps = 30, showAll = false, busy = false;
 
 /* Counter */
 async function count(key, add, el) {
@@ -58,13 +58,26 @@ function chips(box, list, current, pick) {
     return b;
   }));
 }
+// Phones: video is limited to about 1080p60 so the browser does not crash
+const PHONE = matchMedia('(pointer: coarse)').matches;
+function ok(q, f) {
+  if (!PHONE || !isVideo()) return true;
+  const w = media.videoWidth, h = media.videoHeight, k = QUALITY[q] / Math.min(w, h);
+  const px = w * h * k * k;
+  return px <= 2.8e6 && px * f <= 1920 * 1080 * 60;
+}
 function draw() {
+  if (!ok(quality, 30)) quality = '720p';
+  if (!ok(quality, fps)) fps = 30;
   chips($('#q'), showAll ? Object.keys(QUALITY) : [quality], quality, v => quality = v);
   const more = document.createElement('button');
   more.textContent = showAll ? 'Hide' : 'View all';
   more.onclick = () => { showAll = !showAll; draw(); };
+  [...$('#q').children].forEach(b => b.disabled = !ok(b.textContent, 30));
   $('#q').append(more);
   chips($('#fps'), FPS, fps, v => fps = v);
+  [...$('#fps').children].forEach((b, i) => b.disabled = !ok(quality, FPS[i]));
+  $('#limit').hidden = !(PHONE && isVideo());
   info();
 }
 const isVideo = () => media && media.tagName === 'VIDEO';
@@ -96,6 +109,7 @@ $('#file').onchange = e => {
   file = e.target.files[0];
   if (url) URL.revokeObjectURL(url);
   url = URL.createObjectURL(file);
+  stopDemo();
   const video = file.type.startsWith('video') || /\.(mkv|mov|mp4|webm)$/i.test(file.name);
   const el = document.createElement(video ? 'video' : 'img');
   media = null;
@@ -111,6 +125,32 @@ $('#file').onchange = e => {
   if (video) { el.controls = true; el.playsInline = true; el.preload = 'metadata'; }
   el.src = url;
   $('#preview').replaceChildren(el);
+};
+
+/* Low preview: small 360p view, nothing is recorded */
+let demoRun = 0;
+function stopDemo() {
+  demoRun++;
+  $('#demoView').hidden = true;
+}
+$('#demo').onclick = () => {
+  if (busy || !media) return;
+  stopDemo();
+  const run = demoRun, m = media, c = $('#demoView'), g = c.getContext('2d');
+  const [w, h] = size(), k = Math.min(1, 360 / Math.min(w, h));
+  c.width = Math.round(w * k);
+  c.height = Math.round(h * k);
+  c.hidden = false;
+  if (!isVideo()) return g.drawImage(m, 0, 0, c.width, c.height);
+  m.currentTime = 0;
+  m.play().catch(() => $('#msg').textContent = 'Press play on the video to see the preview.');
+  const end = performance.now() + 5000;
+  (function render() {
+    if (run !== demoRun) return;
+    g.drawImage(m, 0, 0, c.width, c.height);
+    if (performance.now() < end && !m.ended) requestAnimationFrame(render);
+    else m.pause();
+  })();
 };
 
 /* Export */
@@ -139,19 +179,21 @@ function photo() {
 }
 async function video() {
   const v = media, [c, g] = canvasFor();
-  let timer, ac;
+  let ac, frame;
+  stopDemo();
   busy = true;
+  document.body.classList.add('busy'); // turns off blur while converting
   $('#go').disabled = true;
   $('#work').hidden = false;
   $('#msg').textContent = 'Converting. Keep this tab open.';
   try {
-    const stream = c.captureStream(fps);
+    const stream = c.captureStream(); // a frame is recorded only when we draw one
     ac = new AudioContext();
     const out = ac.createMediaStreamDestination();
     ac.createMediaElementSource(v).connect(out);
     out.stream.getAudioTracks().forEach(t => stream.addTrack(t));
     const mimeType = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
-    const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: Math.min(c.width * c.height * fps * 0.1, 60e6) });
+    const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: Math.min(c.width * c.height * fps * 0.1, PHONE ? 12e6 : 40e6) });
     const parts = [];
     rec.ondataavailable = e => parts.push(e.data);
     const stopped = new Promise((ok, no) => { rec.onstop = ok; rec.onerror = no; });
@@ -159,17 +201,25 @@ async function video() {
     await ac.resume();
     await v.play();
     rec.start(1000);
-    timer = setInterval(() => {
-      g.drawImage(v, 0, 0, c.width, c.height);
-      $('#work').value = v.currentTime / v.duration;
-    }, 1000 / fps);
+    let last = -1;
+    const next = fn => v.requestVideoFrameCallback ? v.requestVideoFrameCallback(fn) : requestAnimationFrame(fn);
+    const render = () => {
+      if (v.currentTime - last >= 0.9 / fps) {
+        last = v.currentTime;
+        g.drawImage(v, 0, 0, c.width, c.height);
+        $('#work').value = v.currentTime / v.duration;
+      }
+      frame = next(render);
+    };
+    render();
     v.onended = () => rec.state !== 'inactive' && rec.stop();
     await stopped;
     save(new Blob(parts, { type: mimeType }), mimeType.includes('mp4') ? 'mp4' : 'webm');
   } catch {
     $('#msg').textContent = 'Conversion failed. Choose the file again or pick a lower quality.';
   }
-  clearInterval(timer);
+  if (v.cancelVideoFrameCallback) v.cancelVideoFrameCallback(frame); else cancelAnimationFrame(frame);
+  document.body.classList.remove('busy');
   ac && ac.close();
   busy = false;
   $('#go').disabled = false;
