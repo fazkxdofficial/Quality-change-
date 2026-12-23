@@ -222,35 +222,55 @@ function photo() {
   c.toBlob(b => b ? finish(b, jpg ? 'jpg' : 'png') : fail('Too large for this device. Pick a lower quality.'),
     jpg ? 'image/jpeg' : 'image/png', 0.95);
 }
-// Frame-by-frame conversion (Mediabunny + WebCodecs): exact fps and full length
 async function video() {
-  let conversion, stop = false;
-  media.pause();
+  const v = media;
+  let ac, frame, rec, stop = false;
   openJob();
-  cancel = () => { stop = true; conversion?.cancel(); closeJob(); };
+  v.pause();
+  cancel = () => { stop = true; rec && rec.state !== 'inactive' ? rec.stop() : null; closeJob(); };
   $('#cancel').textContent = 'Cancel';
   $('#cancel').hidden = false;
+  const next = fn => v.requestVideoFrameCallback ? v.requestVideoFrameCallback(fn) : requestAnimationFrame(fn);
   try {
-    const M = window.Mediabunny;
-    const [, , width, height] = size();
-    const input = new M.Input({ source: new M.BlobSource(file), formats: M.ALL_FORMATS });
-    const output = new M.Output({ format: new M.Mp4OutputFormat(), target: new M.BufferTarget() });
-    conversion = await M.Conversion.init({
-      input, output,
-      video: {
-        width, height, fit: 'fill', frameRate: fps, codec: 'avc', forceTranscode: true,
-        bitrate: Math.round(Math.min(width * height * fps * 0.08, PHONE ? 20e6 : 40e6)),
-      },
-    });
-    if (stop) return;
-    if (!conversion.isValid || conversion.discardedTracks.some(d => d.track.type === 'video'))
-      return fail('This phone cannot make that setting. Pick a lower quality or fps.');
-    conversion.onProgress = p => progress(Math.min(p, 0.99));
-    await conversion.execute();
-    if (!stop) finish(new Blob([output.target.buffer], { type: 'video/mp4' }), 'mp4');
-  } catch (e) {
-    console.error(e);
-    if (!stop) fail('This phone could not process that setting. Pick a lower quality or fps.');
+    const [c, g] = canvasFor();
+    const stream = c.captureStream(); // a frame is recorded only when we draw one
+    ac = new AudioContext();
+    const out = ac.createMediaStreamDestination();
+    ac.createMediaElementSource(v).connect(out);
+    out.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+    const mimeType = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+    rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: Math.min(c.width * c.height * fps * 0.1, PHONE ? 20e6 : 40e6) });
+    const parts = [];
+    rec.ondataavailable = e => parts.push(e.data);
+    const stopped = new Promise((done, error) => { rec.onstop = done; rec.onerror = error; });
+    v.currentTime = 0;
+    await ac.resume();
+    await v.play();
+    if (stop) throw 0;
+    rec.start(1000);
+    let last = -1;
+    const render = () => {
+      if (v.currentTime - last >= 0.9 / fps) {
+        last = v.currentTime;
+        g.drawImage(v, 0, 0, c.width, c.height);
+        progress(Math.min(v.currentTime / v.duration, 0.99));
+      }
+      frame = next(render);
+    };
+    render();
+    v.onended = () => rec.state !== 'inactive' && rec.stop();
+    await stopped;
+    const blob = new Blob(parts, { type: mimeType });
+    if (!stop) blob.size ? finish(blob, mimeType.includes('mp4') ? 'mp4' : 'webm') : fail('No video was made. Pick a lower quality.');
+  } catch {
+    if (!stop) fail('This phone could not process that setting. Pick a lower one.');
   }
+  if (v.cancelVideoFrameCallback) v.cancelVideoFrameCallback(frame); else cancelAnimationFrame(frame);
+  v.pause();
+  ac && ac.close();
+  // a video element can only be connected to audio once, so reload it
+  const fresh = v.cloneNode();
+  fresh.onloadedmetadata = () => { if (v === media) media = fresh; };
+  v.replaceWith(fresh);
 }
 $('#go').onclick = () => !busy && media && (isVideo() ? video() : photo());
