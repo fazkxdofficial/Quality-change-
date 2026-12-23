@@ -4,7 +4,7 @@ const CONFIG = {
   counter: 'https://abacus.jasoncameron.dev', // free counter service
   space: 'fazkxd-xzb-fazk-web',
   loadMs: 1600,
-  closeMs: 2500,
+  closeMs: 1600,
 };
 const QUALITY = { '720p': 720, '1080p': 1080, '2K': 1440, '4K': 2160 };
 const FPS = [30, 60, 120];
@@ -25,15 +25,27 @@ try { seen = !!localStorage.seen; localStorage.seen = 1; } catch {}
 count('views', !seen, '#views');
 count('used', false, '.u');
 
-/* Loading screen */
-const start = performance.now();
-(function tick(now) {
-  const p = Math.max(1, Math.min(100, Math.round((now - start) / CONFIG.loadMs * 100)));
-  $('#pct').textContent = p + '%';
-  $('#bar').value = p;
-  if (p < 100) requestAnimationFrame(tick);
-})(start);
-setTimeout(() => { $('#close').disabled = false; $('#close').textContent = 'Close'; }, CONFIG.closeMs);
+/* Loading screen: slide 1 (art + 1-100%), then slide 2 (thanks + links) */
+function run(ms, step, done) {
+  const start = performance.now();
+  (function tick(now) {
+    const p = Math.min(1, Math.max(0, (now - start) / ms));
+    step(p);
+    p < 1 ? requestAnimationFrame(tick) : done();
+  })(start);
+}
+run(CONFIG.loadMs, p => {
+  const n = Math.max(1, Math.round(p * 100));
+  $('#pct').textContent = n + '%';
+  $('#bar').value = n;
+}, () => {
+  $('#s1').hidden = true;
+  $('#s2').hidden = false;
+  run(CONFIG.closeMs, p => $('#bar2').value = p * 100, () => {
+    $('#bar2').hidden = true;
+    $('#close').hidden = false;
+  });
+});
 $('#close').onclick = () => $('#load').hidden = true;
 
 /* Options */
