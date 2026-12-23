@@ -41,12 +41,24 @@ run(CONFIG.loadMs, p => {
 }, () => {
   $('#s1').hidden = true;
   $('#s2').hidden = false;
-  run(CONFIG.closeMs, p => $('#bar2').value = p * 100, () => {
-    $('#bar2').hidden = true;
-    $('#close').hidden = false;
-  });
+  lock($('#s2'), () => $('#load').hidden = true);
 });
-$('#close').onclick = () => $('#load').hidden = true;
+
+// Close button unlocks after CONFIG.closeMs
+function lock(card, onClose) {
+  const count = card.querySelector('.count'), wait = card.querySelector('.wait'), btn = card.querySelector('.close');
+  btn.hidden = true;
+  count.hidden = wait.hidden = false;
+  btn.onclick = onClose;
+  run(CONFIG.closeMs, p => {
+    const s = Math.ceil((1 - p) * CONFIG.closeMs / 1000);
+    count.textContent = s;
+    wait.textContent = `Close unlocks in ${s}s`;
+  }, () => {
+    count.hidden = wait.hidden = true;
+    btn.hidden = false;
+  });
+}
 
 /* Options */
 function chips(box, list, current, pick) {
@@ -58,7 +70,7 @@ function chips(box, list, current, pick) {
     return b;
   }));
 }
-// Phones: video is limited to about 1080p60 so the browser does not crash
+// Settings above about 1080p60 get a warning on phones
 const PHONE = matchMedia('(pointer: coarse)').matches;
 function ok(q, f) {
   if (!PHONE || !isVideo()) return true;
@@ -67,17 +79,13 @@ function ok(q, f) {
   return px <= 2.8e6 && px * f <= 1920 * 1080 * 60;
 }
 function draw() {
-  if (!ok(quality, 30)) quality = '720p';
-  if (!ok(quality, fps)) fps = 30;
   chips($('#q'), showAll ? Object.keys(QUALITY) : [quality], quality, v => quality = v);
   const more = document.createElement('button');
   more.textContent = showAll ? 'Hide' : 'View all';
   more.onclick = () => { showAll = !showAll; draw(); };
-  [...$('#q').children].forEach(b => b.disabled = !ok(b.textContent, 30));
   $('#q').append(more);
   chips($('#fps'), FPS, fps, v => fps = v);
-  [...$('#fps').children].forEach((b, i) => b.disabled = !ok(quality, FPS[i]));
-  $('#limit').hidden = !(PHONE && isVideo());
+  $('#limit').hidden = ok(quality, fps);
   info();
 }
 const isVideo = () => media && media.tagName === 'VIDEO';
@@ -153,16 +161,52 @@ $('#demo').onclick = () => {
   })();
 };
 
-/* Export */
-function save(blob, ext) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `${CONFIG.fileName}.${ext}`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  count('used', true, '.u');
-  $('#msg').textContent = 'Saved as ' + a.download;
+/* Export: processing layer, then thanks layer */
+let result, cancel = () => {};
+function openJob() {
+  busy = true;
+  result = null;
+  stopDemo();
+  document.body.classList.add('busy');
+  $('#job').hidden = $('#doing').hidden = false;
+  $('#done').hidden = $('#cancel').hidden = true;
+  $('#jobMsg').textContent = 'Keep this tab open.';
+  progress(0);
 }
+function closeJob() {
+  busy = false;
+  document.body.classList.remove('busy');
+  $('#job').hidden = true;
+}
+function progress(p) {
+  $('#work').value = p;
+  $('#jobPct').textContent = Math.floor(p * 100) + '%';
+}
+function download() {
+  const a = document.createElement('a');
+  a.href = result.url;
+  a.download = result.name;
+  a.click();
+}
+function finish(blob, ext) {
+  if (result) URL.revokeObjectURL(result.url);
+  result = { url: URL.createObjectURL(blob), name: `${CONFIG.fileName}.${ext}` };
+  progress(1);
+  download();
+  count('used', true, '.u');
+  $('#doing').hidden = true;
+  $('#done').hidden = false;
+  lock($('#done'), closeJob);
+}
+function fail(text) {
+  $('#jobMsg').textContent = text;
+  $('#cancel').textContent = 'Back';
+  $('#cancel').hidden = false;
+  cancel = closeJob;
+}
+$('#again').onclick = download;
+$('#cancel').onclick = () => cancel();
+
 function canvasFor() {
   const c = document.createElement('canvas');
   [, , c.width, c.height] = size();
@@ -171,62 +215,62 @@ function canvasFor() {
   return [c, g];
 }
 function photo() {
+  openJob();
   const [c, g] = canvasFor();
   g.drawImage(media, 0, 0, c.width, c.height);
   const jpg = /jpe?g$/i.test(file.type);
-  c.toBlob(b => b ? save(b, jpg ? 'jpg' : 'png') : $('#msg').textContent = 'Too large for this device. Pick a lower quality.',
+  c.toBlob(b => b ? finish(b, jpg ? 'jpg' : 'png') : fail('Too large for this device. Pick a lower quality.'),
     jpg ? 'image/jpeg' : 'image/png', 0.95);
 }
 async function video() {
-  const v = media, [c, g] = canvasFor();
-  let ac, frame;
-  stopDemo();
-  busy = true;
-  document.body.classList.add('busy'); // turns off blur while converting
-  $('#go').disabled = true;
-  $('#work').hidden = false;
-  $('#msg').textContent = 'Converting. Keep this tab open.';
+  const v = media;
+  let ac, frame, rec, stop = false;
+  openJob();
+  v.pause();
+  cancel = () => { stop = true; rec && rec.state !== 'inactive' ? rec.stop() : null; closeJob(); };
+  $('#cancel').textContent = 'Cancel';
+  $('#cancel').hidden = false;
+  const next = fn => v.requestVideoFrameCallback ? v.requestVideoFrameCallback(fn) : requestAnimationFrame(fn);
   try {
+    const [c, g] = canvasFor();
     const stream = c.captureStream(); // a frame is recorded only when we draw one
     ac = new AudioContext();
     const out = ac.createMediaStreamDestination();
     ac.createMediaElementSource(v).connect(out);
     out.stream.getAudioTracks().forEach(t => stream.addTrack(t));
     const mimeType = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
-    const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: Math.min(c.width * c.height * fps * 0.1, PHONE ? 12e6 : 40e6) });
+    rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: Math.min(c.width * c.height * fps * 0.1, PHONE ? 20e6 : 40e6) });
     const parts = [];
     rec.ondataavailable = e => parts.push(e.data);
-    const stopped = new Promise((ok, no) => { rec.onstop = ok; rec.onerror = no; });
+    const stopped = new Promise((done, error) => { rec.onstop = done; rec.onerror = error; });
     v.currentTime = 0;
     await ac.resume();
     await v.play();
+    if (stop) throw 0;
     rec.start(1000);
     let last = -1;
-    const next = fn => v.requestVideoFrameCallback ? v.requestVideoFrameCallback(fn) : requestAnimationFrame(fn);
     const render = () => {
       if (v.currentTime - last >= 0.9 / fps) {
         last = v.currentTime;
         g.drawImage(v, 0, 0, c.width, c.height);
-        $('#work').value = v.currentTime / v.duration;
+        progress(Math.min(v.currentTime / v.duration, 0.99));
       }
       frame = next(render);
     };
     render();
     v.onended = () => rec.state !== 'inactive' && rec.stop();
     await stopped;
-    save(new Blob(parts, { type: mimeType }), mimeType.includes('mp4') ? 'mp4' : 'webm');
+    const blob = new Blob(parts, { type: mimeType });
+    if (!stop) blob.size ? finish(blob, mimeType.includes('mp4') ? 'mp4' : 'webm') : fail('No video was made. Pick a lower quality.');
   } catch {
-    $('#msg').textContent = 'Conversion failed. Choose the file again or pick a lower quality.';
+    if (!stop) fail('This phone could not process that setting. Pick a lower one.');
   }
   if (v.cancelVideoFrameCallback) v.cancelVideoFrameCallback(frame); else cancelAnimationFrame(frame);
-  document.body.classList.remove('busy');
+  v.pause();
   ac && ac.close();
-  busy = false;
-  $('#go').disabled = false;
-  $('#work').hidden = true;
   // a video element can only be connected to audio once, so reload it
   const fresh = v.cloneNode();
-  fresh.onloadedmetadata = () => { media = fresh; };
+  fresh.onloadedmetadata = () => { if (v === media) media = fresh; };
   v.replaceWith(fresh);
 }
 $('#go').onclick = () => !busy && media && (isVideo() ? video() : photo());
