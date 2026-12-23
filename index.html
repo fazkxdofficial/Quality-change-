@@ -12,8 +12,10 @@
 body{font:16px/1.5 system-ui,sans-serif;color:var(--ink);min-height:100vh;background:radial-gradient(circle at 10% 10%,#6b2f55,transparent 45%),radial-gradient(circle at 90% 70%,#1d5566,transparent 45%),var(--bg) fixed;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 main{max-width:460px;margin:auto;padding:16px}
 .glass{background:linear-gradient(145deg,#ffffff24,#ffffff0d);border:1px solid #ffffff38;box-shadow:inset 0 1px 0 #ffffff55,0 12px 32px #0006;backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);border-radius:26px;padding:18px;margin-bottom:14px}
-header{display:flex;align-items:center;gap:12px;margin:4px 0 16px}
-header img{width:56px;height:56px;border-radius:18px;border:2px solid var(--gold)}
+header{position:relative;margin:0 0 16px;border-radius:26px;overflow:hidden;border:1px solid #ffffff38}
+.banner{display:block;width:100%}
+header div{position:absolute;inset:auto 0 0;display:flex;align-items:center;gap:12px;padding:24px 12px 12px;background:linear-gradient(transparent,#000c)}
+header div img{width:56px;height:56px;border-radius:18px;border:2px solid var(--gold)}
 h1{font-size:28px}
 button,.pick{font:inherit;color:inherit;background:#ffffff1c;border:1px solid #ffffff40;border-radius:99px;padding:9px 16px;cursor:pointer;transition:transform .12s}
 button:active,.pick:active{transform:scale(.96)}
@@ -40,21 +42,24 @@ a{color:var(--gold)}
 </head>
 <body>
 <div id="load"><div>
+  <div id="s1">
   <div class="art"><img src="2icon.png" alt="Fazk loading art"><span class="used">Used: <b class="u">000000</b></span></div>
   <div id="pct">1%</div>
   <progress id="bar" max="100" value="1"></progress>
-  <section class="glass">
+  </div>
+  <section class="glass" id="s2" hidden>
     <h2>Thanks for visiting my website</h2>
     <p>Please take responsibility for how you use it. Use at your own risk. Support me here:</p>
     <p><a href="https://t.me/zanixd" target="_blank" rel="noopener">Telegram admin</a><br>
     <a href="https://t.me/heloimal" target="_blank" rel="noopener">Telegram channel</a><br>
     <a href="https://youtube.com/@fazkxd" target="_blank" rel="noopener">YouTube @fazkxd</a></p>
-    <button id="close" class="main" disabled>Please wait</button>
+    <progress id="bar2" max="100" value="0"></progress>
+    <button id="close" class="main" hidden>Close</button>
   </section>
 </div></div>
 
 <main>
-  <header><img src="1.png" alt=""><h1>Fazk XD0</h1></header>
+  <header><img class="banner" src="2icon.png" alt=""><div><img src="1.png" alt=""><h1>Fazk XD0</h1></div></header>
   <section class="glass">
     <label class="pick">Choose a video or photo<input id="file" type="file" accept="video/*,image/*,.mkv,.mov"></label>
     <div id="preview"></div>
