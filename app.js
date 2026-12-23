@@ -172,6 +172,7 @@ function openJob() {
   $('#done').hidden = $('#cancel').hidden = true;
   $('#jobMsg').textContent = 'Keep this tab open.';
   progress(0);
+  $('#got').textContent = '';
 }
 function closeJob() {
   busy = false;
@@ -222,55 +223,84 @@ function photo() {
   c.toBlob(b => b ? finish(b, jpg ? 'jpg' : 'png') : fail('Too large for this device. Pick a lower quality.'),
     jpg ? 'image/jpeg' : 'image/png', 0.95);
 }
+// Mediabunny picks the H.264 level from size and bitrate only, ignoring fps.
+// A level that is too low can make the encoder drop frames, so raise it here.
+// [level, max macroblocks per second, max macroblocks per frame]
+const AVC_LEVELS = [[31, 108000, 3600], [32, 216000, 5120], [40, 245760, 8192], [42, 522240, 8704],
+  [50, 589824, 22080], [51, 983040, 36864], [52, 2073600, 36864], [60, 4177920, 139264]];
+function fixLevel(config) {
+  if (!config.framerate || !/^avc1\.[0-9a-f]{6}$/i.test(config.codec)) return config;
+  const mb = Math.ceil(config.width / 16) * Math.ceil(config.height / 16);
+  const need = AVC_LEVELS.find(([, rate, size]) => mb * config.framerate <= rate && mb <= size);
+  if (!need || need[0] <= parseInt(config.codec.slice(-2), 16)) return config;
+  return { ...config, codec: config.codec.slice(0, -2) + need[0].toString(16).padStart(2, '0') };
+}
+
+// Count the frames that really ended up in the file
+async function realFps(buffer) {
+  const M = window.Mediabunny;
+  const input = new M.Input({ source: new M.BufferSource(buffer), formats: M.ALL_FORMATS });
+  const track = await input.getPrimaryVideoTrack();
+  return (await track.computePacketStats()).averagePacketRate;
+}
+
+// Frame-by-frame conversion (Mediabunny + WebCodecs)
 async function video() {
-  const v = media;
-  let ac, frame, rec, stop = false;
+  let conversion, stop = false;
+  media.pause();
   openJob();
-  v.pause();
-  cancel = () => { stop = true; rec && rec.state !== 'inactive' ? rec.stop() : null; closeJob(); };
+  cancel = () => { stop = true; conversion?.cancel(); closeJob(); };
   $('#cancel').textContent = 'Cancel';
   $('#cancel').hidden = false;
-  const next = fn => v.requestVideoFrameCallback ? v.requestVideoFrameCallback(fn) : requestAnimationFrame(fn);
-  try {
-    const [c, g] = canvasFor();
-    const stream = c.captureStream(); // a frame is recorded only when we draw one
-    ac = new AudioContext();
-    const out = ac.createMediaStreamDestination();
-    ac.createMediaElementSource(v).connect(out);
-    out.stream.getAudioTracks().forEach(t => stream.addTrack(t));
-    const mimeType = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
-    rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: Math.min(c.width * c.height * fps * 0.1, PHONE ? 20e6 : 40e6) });
-    const parts = [];
-    rec.ondataavailable = e => parts.push(e.data);
-    const stopped = new Promise((done, error) => { rec.onstop = done; rec.onerror = error; });
-    v.currentTime = 0;
-    await ac.resume();
-    await v.play();
-    if (stop) throw 0;
-    rec.start(1000);
-    let last = -1;
-    const render = () => {
-      if (v.currentTime - last >= 0.9 / fps) {
-        last = v.currentTime;
-        g.drawImage(v, 0, 0, c.width, c.height);
-        progress(Math.min(v.currentTime / v.duration, 0.99));
-      }
-      frame = next(render);
-    };
-    render();
-    v.onended = () => rec.state !== 'inactive' && rec.stop();
-    await stopped;
-    const blob = new Blob(parts, { type: mimeType });
-    if (!stop) blob.size ? finish(blob, mimeType.includes('mp4') ? 'mp4' : 'webm') : fail('No video was made. Pick a lower quality.');
-  } catch {
-    if (!stop) fail('This phone could not process that setting. Pick a lower one.');
+  const M = window.Mediabunny, target = fps;
+  const [, , width, height] = size();
+
+  // One full conversion. Returns null if this device cannot do it.
+  async function attempt(hardwareAcceleration) {
+    const input = new M.Input({ source: new M.BlobSource(file), formats: M.ALL_FORMATS });
+    const output = new M.Output({ format: new M.Mp4OutputFormat(), target: new M.BufferTarget() });
+    conversion = await M.Conversion.init({
+      input, output,
+      video: {
+        width, height, fit: 'fill', frameRate: target, codec: 'avc', forceTranscode: true,
+        hardwareAcceleration,
+        bitrate: Math.round(Math.min(width * height * target * 0.08, PHONE ? 20e6 : 40e6)),
+      },
+    });
+    if (stop || !conversion.isValid || conversion.discardedTracks.some(d => d.track.type === 'video')) return null;
+    conversion.onProgress = p => progress(Math.min(p, 0.99));
+    await conversion.execute();
+    if (stop) return null;
+    return { buffer: output.target.buffer, fps: await realFps(output.target.buffer) };
   }
-  if (v.cancelVideoFrameCallback) v.cancelVideoFrameCallback(frame); else cancelAnimationFrame(frame);
-  v.pause();
-  ac && ac.close();
-  // a video element can only be connected to audio once, so reload it
-  const fresh = v.cloneNode();
-  fresh.onloadedmetadata = () => { if (v === media) media = fresh; };
-  v.replaceWith(fresh);
+
+  const configure = window.VideoEncoder?.prototype.configure;
+  let best = null;
+  try {
+    if (configure) VideoEncoder.prototype.configure = function (c) { return configure.call(this, fixLevel(c)); };
+    // Normal encoder first. If it drops frames, try again with the software encoder.
+    for (const mode of ['no-preference', 'prefer-software']) {
+      if (best) {
+        $('#jobMsg').textContent = 'Some frames were lost. Trying again, this is slower.';
+        progress(0);
+      }
+      try {
+        const out = await attempt(mode);
+        if (out && (!best || out.fps > best.fps)) best = out;
+      } catch (e) {
+        console.error(e);
+      }
+      if (stop) return;
+      if (best && best.fps >= target * 0.97) break;
+    }
+  } finally {
+    if (configure) VideoEncoder.prototype.configure = configure;
+  }
+  if (!best) return fail('This phone could not process that setting. Pick a lower quality or fps.');
+  const got = Math.round(best.fps * 10) / 10;
+  $('#got').textContent = best.fps >= target * 0.97
+    ? `Saved at ${got} fps.`
+    : `This device only managed ${got} of ${target} fps. Pick a lower quality or fps.`;
+  finish(new Blob([best.buffer], { type: 'video/mp4' }), 'mp4');
 }
 $('#go').onclick = () => !busy && media && (isVideo() ? video() : photo());
